@@ -363,7 +363,13 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const containerIds = url.searchParams.get('containers')?.split(',').filter(Boolean) || [];
 	const tail = url.searchParams.get('tail') || '100';
 	const envId = url.searchParams.get('env');
-	const envIdNum = envId ? parseInt(envId) : undefined;
+	const envIdNum = envId && /^[1-9]\d*$/.test(envId) ? Number(envId) : undefined;
+	if (envIdNum === undefined || !Number.isSafeInteger(envIdNum)) {
+		return new Response(JSON.stringify({ error: 'A valid environment is required' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' }
+		});
+	}
 
 	// Permission check with environment context
 	if (auth.authEnabled && !await auth.can('containers', 'logs', envIdNum)) {
@@ -382,6 +388,12 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 	console.log(`[merged-logs] Request: containers=${containerIds.length}, env=${envId}`);
 	const config = await getDockerConfig(envIdNum);
+	if (!config) {
+		return new Response(JSON.stringify({ error: 'Environment not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' }
+		});
+	}
 	console.log(`[merged-logs] Config: type=${config.type}, host=${config.host}, port=${config.port}`);
 
 	// Handle Hawser Edge mode separately
