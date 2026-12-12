@@ -433,7 +433,16 @@
 	let confirmPauseContainerId = $state<string | null>(null);
 
 	// Operation error state (for stack and container operations)
-	let operationError = $state<{ id: string; title: string; message: string } | null>(null);
+	let operationError = $state<{ id: string; message: string } | null>(null);
+	let operationErrorTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function clearErrorAfterDelay(id: string) {
+		clearTimeout(operationErrorTimer);
+		const current = operationError;
+		operationErrorTimer = setTimeout(() => {
+			if (operationError === current && operationError?.id === id) operationError = null;
+		}, 5000);
+	}
 
 	// Error dialog state (for showing detailed errors)
 	let errorDialogData = $state<{ title: string; message: string } | null>(null);
@@ -1252,6 +1261,7 @@
 
 	// Cleanup on component destroy
 	onDestroy(() => {
+		clearTimeout(operationErrorTimer);
 		// Clear polling intervals
 		if (stacksInterval) {
 			clearInterval(stacksInterval);
