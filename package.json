@@ -13,6 +13,7 @@
 		"check": "npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "bun test",
+		"test:unit": "node --test scripts/tests/*.test.mjs",
 		"test:smoke": "bun test tests/api-smoke.test.ts",
 		"test:containers": "bun test tests/container-lifecycle.test.ts",
 		"test:notifications": "bun test tests/notifications.test.ts",

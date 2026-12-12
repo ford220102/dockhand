@@ -15,6 +15,8 @@ import { createHash } from 'node:crypto';
 import type { Environment } from './db';
 import { getStackEnvVarsAsRecord } from './db';
 import { getAdditionalVolumeBinds } from './mount-dedupe';
+import { negotiateDockerApiVersion } from './docker-api-version';
+import { getOwnDockerHost } from './host-path';
 import { isSystemContainer } from './scheduler/tasks/update-utils';
 import { deepDiff } from '../utils/diff.js';
 
@@ -3308,12 +3310,11 @@ export async function getDockerVersion(envId?: number | null) {
  * An omitted envId uses the default Docker connection.
  */
 export async function getNegotiatedApiVersion(envId?: number | null): Promise<string | null> {
-	try {
-		const versionInfo = await getDockerVersion(envId);
-		return typeof versionInfo?.ApiVersion === 'string' ? versionInfo.ApiVersion : null;
-	} catch {
-		return null;
-	}
+	return negotiateDockerApiVersion(
+		envId,
+		{ dockerHost: process.env.DOCKER_HOST || getOwnDockerHost(), socketPath },
+		{ getEnvironmentVersion: getDockerVersion, fetchTcp: fetch, fetchSocket: unixSocketRequest }
+	);
 }
 
 /**

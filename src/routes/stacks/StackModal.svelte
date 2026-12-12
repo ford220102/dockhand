@@ -1613,6 +1613,7 @@
 							composeContent={composeContent || defaultCompose}
 							class="h-full flex-1"
 							onContentChange={handleGraphContentChange}
+							onOpenRawEditor={() => activeTab = 'editor'}
 						/>
 					{/if}
 				</div>
