@@ -11,10 +11,20 @@ import {
 	upsertStackSource,
 	getEnvironment,
 	type GitRepository,
-	type GitCredential,
 	type GitStackWithRepo
 } from './db';
 import { deployStack, getStackDir } from './stacks';
+
+// Git helpers accept only the credential fields they actually consume.
+interface GitCredentialInput {
+	id: number;
+	authType: string;
+	username?: string | null;
+	password?: string | null;
+	sshPrivateKey?: string | null;
+	sshPassphrase?: string | null;
+}
+
 
 const MERGED_CA_BUNDLE_PATH = '/tmp/dockhand-merged-ca-bundle.crt';
 let mergedCaBundleReady = false;
@@ -202,7 +212,7 @@ async function ensurePasswdEntry(env: GitEnv): Promise<void> {
 	}
 }
 
-async function buildGitEnv(credential: GitCredential | null): Promise<GitEnv> {
+async function buildGitEnv(credential: GitCredentialInput | null): Promise<GitEnv> {
 	const env: GitEnv = {
 		...process.env as GitEnv,
 		GIT_TERMINAL_PROMPT: '0',
@@ -260,7 +270,7 @@ async function buildGitEnv(credential: GitCredential | null): Promise<GitEnv> {
 	return env;
 }
 
-function cleanupSshKey(credential: GitCredential | null): void {
+function cleanupSshKey(credential: GitCredentialInput | null): void {
 	if (credential?.authType === 'ssh') {
 		const sshKeyPath = `/tmp/.ssh-key-${credential.id}`;
 		try {
@@ -273,7 +283,7 @@ function cleanupSshKey(credential: GitCredential | null): void {
 	}
 }
 
-function buildRepoUrl(url: string, credential: GitCredential | null): string {
+function buildRepoUrl(url: string, credential: GitCredentialInput | null): string {
 	// For SSH URLs or no auth, return as-is
 	if (!credential || credential.authType !== 'password' || url.startsWith('git@')) {
 		return url;
@@ -316,7 +326,7 @@ async function execGit(args: string[], cwd: string, env: GitEnv): Promise<{ stdo
  */
 async function getChangedFilesInDir(
 	repoPath: string,
-	previousCommit: string,
+	previousCommit: string | null,
 	newCommit: string,
 	dirPath: string,
 	env: GitEnv
@@ -418,7 +428,7 @@ function cleanGitError(stderr: string): string {
 async function testRepositoryConnection(options: {
 	url: string;
 	branch: string;
-	credential: GitCredential | null;
+	credential: GitCredentialInput | null;
 }): Promise<TestResult> {
 	const { url, branch, credential } = options;
 
@@ -1551,9 +1561,9 @@ export async function previewRepoEnvFiles(options: PreviewEnvOptions): Promise<P
 		mkdirSync(tempDir, { recursive: true });
 
 		// Build git environment with credentials
-		// Cast credential to GitCredential type (only uses id, authType, sshPrivateKey)
-		const env = await buildGitEnv(credential as GitCredential | null);
-		const authenticatedUrl = buildRepoUrl(repoUrl, credential as GitCredential | null);
+		// Use the credential fields supplied by the preview.
+		const env = await buildGitEnv(credential);
+		const authenticatedUrl = buildRepoUrl(repoUrl, credential);
 
 		// Clone with depth 1 (shallow clone for speed)
 		const cloneProc = nodeSpawn(
@@ -1622,7 +1632,7 @@ export async function previewRepoEnvFiles(options: PreviewEnvOptions): Promise<P
 		return { vars: {}, sources: {}, error: error.message };
 	} finally {
 		// Always clean up temp directory
-		cleanupSshKey(credential as GitCredential | null);
+		cleanupSshKey(credential);
 		try {
 			if (existsSync(tempDir)) {
 				rmSync(tempDir, { recursive: true, force: true });

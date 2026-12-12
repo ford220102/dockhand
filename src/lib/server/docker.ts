@@ -15,6 +15,8 @@ import { createHash } from 'node:crypto';
 import type { Environment } from './db';
 import { getStackEnvVarsAsRecord } from './db';
 import { getAdditionalVolumeBinds } from './mount-dedupe';
+import { negotiateDockerApiVersion } from './docker-api-version';
+import { getOwnDockerHost } from './host-path';
 import { isSystemContainer } from './scheduler/tasks/update-utils';
 import { deepDiff } from '../utils/diff.js';
 
@@ -3276,12 +3278,28 @@ export async function exportImage(id: string, envId?: number | null): Promise<Re
 }
 
 // System information
+interface DockerInfoResponse {
+	Name?: string;
+	NCPU?: number;
+	MemTotal?: number;
+	Driver?: string;
+	OperatingSystem?: string;
+	Architecture?: string;
+	KernelVersion?: string;
+	ServerVersion?: string;
+}
+
+interface DockerVersionResponse {
+	Version?: string;
+	ApiVersion?: string;
+}
+
 export async function getDockerInfo(envId?: number | null) {
-	return dockerJsonRequest('/info', {}, envId);
+	return dockerJsonRequest<DockerInfoResponse>('/info', {}, envId);
 }
 
 export async function getDockerVersion(envId?: number | null) {
-	return dockerJsonRequest('/version', {}, envId);
+	return dockerJsonRequest<DockerVersionResponse>('/version', {}, envId);
 }
 
 /**
@@ -3289,15 +3307,14 @@ export async function getDockerVersion(envId?: number | null) {
  * Used to pin DOCKER_API_VERSION when spawning sidecar containers (scanner, updater)
  * whose bundled Docker CLI may be newer than the host daemon supports.
  * Returns null if the version cannot be determined.
- * Requires an envId — local Docker (no environment) must query /version directly.
+ * An omitted envId uses the default Docker connection.
  */
-export async function getNegotiatedApiVersion(envId: number): Promise<string | null> {
-	try {
-		const versionInfo = await getDockerVersion(envId);
-		return versionInfo?.ApiVersion || null;
-	} catch {
-		return null;
-	}
+export async function getNegotiatedApiVersion(envId?: number | null): Promise<string | null> {
+	return negotiateDockerApiVersion(
+		envId,
+		{ dockerHost: process.env.DOCKER_HOST || getOwnDockerHost(), socketPath },
+		{ getEnvironmentVersion: getDockerVersion, fetchTcp: fetch, fetchSocket: unixSocketRequest }
+	);
 }
 
 /**
@@ -3306,10 +3323,10 @@ export async function getNegotiatedApiVersion(envId: number): Promise<string | n
  * Used by the circuit breaker to probe offline environments.
  */
 export async function dockerPing(envId: number): Promise<boolean> {
+	const config = await getDockerConfig(envId).catch(() => null);
 	try {
 		// Edge connections go WebSocket → agent → Docker daemon, which adds latency on slow hosts.
 		// Use a longer timeout for edge to avoid false negatives on overloaded NAS/VPS devices.
-		const config = await getDockerConfig(envId).catch(() => null);
 		const timeoutMs = config?.connectionType === 'hawser-edge' ? 20000 : 5000;
 		const response = await dockerFetch('/_ping', {
 			signal: AbortSignal.timeout(timeoutMs)

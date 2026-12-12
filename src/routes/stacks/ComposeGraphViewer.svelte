@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import cytoscape from 'cytoscape';
-	import yaml from 'js-yaml';
+	import { dumpComposeYaml, parseComposeYaml } from '$lib/utils/compose-yaml';
 	import {
 		Box, Database, Network, HardDrive, Lock, FileText,
 		ZoomIn, ZoomOut, Maximize2, RotateCcw, Plus, Link, Trash2, X,
@@ -19,13 +19,13 @@
 		composeContent: string;
 		class?: string;
 		onContentChange?: (content: string) => void;
+		onOpenRawEditor?: () => void;
 	}
 
-	let { composeContent, class: className = '', onContentChange }: Props = $props();
+	let { composeContent, class: className = '', onContentChange, onOpenRawEditor }: Props = $props();
 
 	let containerEl: HTMLDivElement | null = $state(null);
 	let cy: cytoscape.Core | null = null;
-	let graphInitialized = $state(false);
 	let parseError = $state<string | null>(null);
 	let selectedNode = $state<any>(null);
 	let selectedEdge = $state<any>(null);
@@ -122,55 +122,6 @@
 		secrets?: Record<string, any>;
 	}
 
-	function parseCompose(content: string): ComposeFile | null {
-		try {
-			const parsed = yaml.load(content) as ComposeFile;
-			parseError = null;
-			return parsed;
-		} catch (e: any) {
-			parseError = e.message;
-			// Try to parse partially - extract what we can from the YAML
-			// by attempting to parse line by line and building a partial result
-			return tryPartialParse(content, e);
-		}
-	}
-
-	function tryPartialParse(content: string, originalError: any): ComposeFile | null {
-		// Try to extract valid YAML sections before the error point
-		const lines = content.split('\n');
-		const errorMatch = originalError.message.match(/at line (\d+)/);
-		const errorLine = errorMatch ? parseInt(errorMatch[1]) : lines.length;
-
-		// Try parsing progressively smaller chunks until we find valid YAML
-		for (let i = errorLine - 1; i > 0; i--) {
-			const partialContent = lines.slice(0, i).join('\n');
-			try {
-				const partial = yaml.load(partialContent) as ComposeFile;
-				if (partial && (partial.services || partial.networks || partial.volumes)) {
-					// We found a valid partial - update error message
-					parseError = `${originalError.message} (showing partial graph)`;
-					return partial;
-				}
-			} catch {
-				// Continue trying with fewer lines
-			}
-		}
-
-		// If nothing worked, try to parse with js-yaml's lenient options
-		try {
-			const lenient = yaml.load(content, { json: true }) as ComposeFile;
-			if (lenient && typeof lenient === 'object') {
-				parseError = `${originalError.message} (showing partial graph)`;
-				return lenient;
-			}
-		} catch {
-			// Still failed
-		}
-
-		// Return an empty compose file so we at least show an empty graph with the error
-		return { services: {}, networks: {}, volumes: {} };
-	}
-
 	function generateYaml(compose: ComposeFile): string {
 		// Clean up empty sections
 		const cleanCompose: ComposeFile = { ...compose };
@@ -190,16 +141,11 @@
 			delete cleanCompose.secrets;
 		}
 
-		return yaml.dump(cleanCompose, {
-			indent: 2,
-			lineWidth: -1,
-			noRefs: true,
-			sortKeys: false
-		});
+		return dumpComposeYaml({ ...cleanCompose });
 	}
 
 	function emitChange() {
-		if (composeData && onContentChange) {
+		if (!parseError && composeData && onContentChange) {
 			const newYaml = generateYaml(composeData);
 			onContentChange(newYaml);
 		}
@@ -475,16 +421,22 @@
 		return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 	}
 
-	function createGraph(useExistingData = false, skipLayout = false) {
+	function createGraph(useExistingData = false, skipLayout = false, content = composeContent) {
 		if (!containerEl) return;
 
-		// Use existing composeData if requested (for local edits), otherwise parse from prop
+		// Parse the whole document once. Never replace the last complete graph
+		// with a partial result, or let edits to a stale graph change the source.
 		if (!useExistingData || !composeData) {
-			composeData = parseCompose(composeContent);
-		}
-		// Even if parsing failed, we get at least an empty structure to render
-		if (!composeData) {
-			composeData = { services: {}, networks: {}, volumes: {} };
+			const parsed = parseComposeYaml(content);
+			if (!parsed.ok) {
+				parseError = parsed.error;
+				showAddDialog = false;
+				return;
+			}
+			composeData = parsed.document;
+			parseError = null;
+		} else if (parseError) {
+			return;
 		}
 
 		const elements = buildGraphElements(composeData);
@@ -897,8 +849,6 @@
 				}
 			}
 		});
-
-		graphInitialized = true;
 
 		// Ensure the graph renders correctly after container is sized
 		setTimeout(() => {
@@ -1412,13 +1362,6 @@
 		}
 	});
 
-	// Create graph when container element becomes available
-	$effect(() => {
-		if (containerEl && composeContent && !graphInitialized) {
-			createGraph();
-		}
-	});
-
 	onDestroy(() => {
 		if (cy) {
 			cy.destroy();
@@ -1431,13 +1374,11 @@
 		createGraph(true); // Recreate graph with new theme, preserve local edits
 	}
 
-	// Recreate graph when content changes externally
-	let lastContent = composeContent;
+	// Recreate on initial render and when the source changes, not when local
+	// graph state (including parse status) updates.
 	$effect(() => {
-		if (containerEl && composeContent && composeContent !== lastContent) {
-			lastContent = composeContent;
-			createGraph();
-		}
+		const content = composeContent;
+		if (containerEl) untrack(() => createGraph(false, false, content));
 	});
 
 	function getNodeIcon(type: string) {
@@ -2100,6 +2041,15 @@
 </script>
 
 <div class="flex flex-col h-full {className}">
+	{#if parseError}
+		<div role="alert" class="flex items-center justify-between gap-2 px-3 py-2 bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs">
+			<p>{parseError} Graph editing is disabled. Use the raw YAML editor.</p>
+			{#if onOpenRawEditor}
+				<Button size="sm" variant="outline" onclick={onOpenRawEditor}>Open YAML editor</Button>
+			{/if}
+		</div>
+	{/if}
+	<div class="flex flex-col flex-1 min-h-0" inert={!!parseError}>
 	<!-- Toolbar -->
 	<div class="flex items-center justify-between px-2 py-1.5 border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 min-h-[40px]">
 		<div class="flex items-center gap-2 flex-wrap">
@@ -2299,14 +2249,6 @@
 		<!-- Graph container -->
 		<div class="flex-1 relative h-full {graphTheme === 'dark' ? 'bg-zinc-900' : 'bg-zinc-100'}">
 			<div bind:this={containerEl} class="w-full h-full"></div>
-			{#if parseError}
-				<div class="absolute top-2 left-2 right-2 z-10">
-					<div class="bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2 shadow-sm">
-						<p class="text-xs text-red-600 dark:text-red-400 font-medium">YAML Parse Error</p>
-						<p class="text-xs text-red-500 dark:text-red-300 mt-0.5 font-mono">{parseError}</p>
-					</div>
-				</div>
-			{/if}
 			<!-- Footer: Legend -->
 			<div class="absolute bottom-2 left-2 pointer-events-none z-10">
 				<div class="flex items-center gap-2 text-xs bg-white/80 dark:bg-zinc-800/80 backdrop-blur-sm rounded px-2 py-1 shadow-sm border border-zinc-200/50 dark:border-zinc-700/50 whitespace-nowrap">
@@ -2953,6 +2895,7 @@
 				</div>
 			{/if}
 		</div>
+	</div>
 	</div>
 </div>
 

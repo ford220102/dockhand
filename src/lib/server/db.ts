@@ -820,7 +820,7 @@ export const ENVIRONMENT_NOTIFICATION_EVENTS = NOTIFICATION_EVENT_TYPES.filter(e
 
 export type NotificationEventType = typeof NOTIFICATION_EVENT_TYPES[number]['id'];
 
-const environmentEventIds = new Set(ENVIRONMENT_NOTIFICATION_EVENTS.map(e => e.id));
+const environmentEventIds = new Set<string>(ENVIRONMENT_NOTIFICATION_EVENTS.map(e => e.id));
 
 /** Strip system-scoped events (e.g. license_expiring) from environment notification records */
 function filterEnvironmentEventTypes(eventTypes: string[]): string[] {
@@ -3603,7 +3603,7 @@ export async function deleteOldContainerEvents(keepDays = 30): Promise<number> {
  */
 export async function runVolumeHelperCleanup(): Promise<void> {
 	const { cleanupStaleVolumeHelpers, cleanupExpiredVolumeHelpers } = await import('./docker');
-	await cleanupStaleVolumeHelpers();
+	await cleanupStaleVolumeHelpers(await getEnvironments());
 	await cleanupExpiredVolumeHelpers();
 }
 

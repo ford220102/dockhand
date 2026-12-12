@@ -7,7 +7,7 @@
 
 import { readdirSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
-import yaml from 'js-yaml';
+import { parseComposeMetadata as parseComposeYamlMetadata } from '$lib/utils/compose-yaml';
 import { getExternalStackPaths, getStackSources, upsertStackSource, type StackSourceType } from './db';
 import { DockerConnectionError } from './docker';
 import { normalizeStackName } from '$lib/utils/stack-name';
@@ -64,16 +64,11 @@ async function isComposeFile(filePath: string): Promise<boolean> {
  * The `name` property (if present) should be used as the stack name instead of the directory name,
  * matching Docker Compose's behavior with `com.docker.compose.project`.
  */
-function parseComposeMetadata(filePath: string): { name: string | null; serviceCount: number } {
+function parseComposeMetadata(filePath: string): ReturnType<typeof parseComposeYamlMetadata> {
 	try {
-		const content = readFileSync(filePath, 'utf-8');
-		const doc = yaml.load(content) as Record<string, unknown> | null;
-		const name = typeof doc?.name === 'string' ? doc.name.trim() : null;
-		const serviceCount = doc?.services && typeof doc.services === 'object'
-			? Object.keys(doc.services).length : 0;
-		return { name, serviceCount };
+		return parseComposeYamlMetadata(readFileSync(filePath, 'utf-8'));
 	} catch {
-		return { name: null, serviceCount: 0 };
+		return { ok: false, error: 'Could not read the Compose file.' };
 	}
 }
 
@@ -124,7 +119,12 @@ async function scanPath(basePath: string): Promise<{ stacks: DiscoveredStack[]; 
 			const composePath = join(currentPath, pattern);
 			if (existsSync(composePath)) {
 				// Found a stack! Use compose name property if defined, otherwise directory name
-				const { name: composeName, serviceCount } = parseComposeMetadata(composePath);
+				const metadata = parseComposeMetadata(composePath);
+				if (!metadata.ok) {
+					errors.push({ path: composePath, error: metadata.error });
+					continue;
+				}
+				const { name: composeName, serviceCount } = metadata;
 				const stackName = normalizeStackName(composeName || basename(currentPath));
 				if (stackName) {
 					// Check for .env file
@@ -166,7 +166,12 @@ async function scanPath(basePath: string): Promise<{ stacks: DiscoveredStack[]; 
 				if (lowerName.endsWith('.yml') || lowerName.endsWith('.yaml')) {
 					// Validate it's actually a compose file
 					if (await isComposeFile(entryPath)) {
-						const { name: composeName, serviceCount } = parseComposeMetadata(entryPath);
+						const metadata = parseComposeMetadata(entryPath);
+						if (!metadata.ok) {
+							errors.push({ path: entryPath, error: metadata.error });
+							continue;
+						}
+						const { name: composeName, serviceCount } = metadata;
 						const stackName = normalizeStackName(
 							composeName || entry.name.replace(/\.(yml|yaml)$/i, '')
 						);
@@ -217,9 +222,10 @@ export async function adoptStack(
 	// This ensures Docker's project name (from the label) matches Dockhand's stack name.
 	let stackNameSource = stack.name;
 	if (stack.composePath && existsSync(stack.composePath)) {
-		const { name: composeName } = parseComposeMetadata(stack.composePath);
-		if (composeName) {
-			stackNameSource = composeName;
+		const metadata = parseComposeMetadata(stack.composePath);
+		if (!metadata.ok) return { success: false, error: metadata.error };
+		if (metadata.name) {
+			stackNameSource = metadata.name;
 		}
 	}
 
